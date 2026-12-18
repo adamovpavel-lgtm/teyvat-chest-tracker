@@ -8,3 +8,7 @@ build/
 *.spec
 .DS_Store
 .pytest_cache/
+*.MOV
+*.mov
+*.mp4
+*.mkv

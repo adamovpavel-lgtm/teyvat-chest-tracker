@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 
 from desktop.models import ChestEvent, ChestType, CollectibleType
+from desktop.win_ocr import WindowsNativeOCR
 
 try:
     import cv2
@@ -128,16 +129,23 @@ class ChestDetector:
         self.oculus_cooldown_sec = oculus_cooldown_sec
         self.confirm_timeout_sec = confirm_timeout_sec
         self._custom_ocr = ocr_callable
+        self._win_ocr = None
         self._ocr_engine = None
         self.ocr_available = ocr_callable is not None
 
-        if ocr_callable is None and RapidOCR is not None:
-            try:
-                self._ocr_engine = RapidOCR()
+        if ocr_callable is None:
+            # Prefer Windows 10/11 built-in OCR (native Cyrillic/Russian support!)
+            win_ocr = WindowsNativeOCR()
+            if win_ocr.available:
+                self._win_ocr = win_ocr
                 self.ocr_available = True
-            except Exception:
-                self._ocr_engine = None
-                self.ocr_available = False
+            elif RapidOCR is not None:
+                try:
+                    self._ocr_engine = RapidOCR()
+                    self.ocr_available = True
+                except Exception:
+                    self._ocr_engine = None
+                    self.ocr_available = False
 
         self._active_prompt: Optional[ActivePrompt] = None
         self._last_trigger_time: float = 0.0
@@ -155,6 +163,8 @@ class ChestDetector:
     def _run_ocr(self, roi_bgr: Any) -> List[Tuple[str, float]]:
         if self._custom_ocr is not None:
             return self._custom_ocr(roi_bgr)
+        if self._win_ocr is not None:
+            return self._win_ocr.recognize(roi_bgr)
         if self._ocr_engine is None:
             return []
 

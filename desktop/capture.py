@@ -103,30 +103,34 @@ class ScreenCapturer:
             self._sct.close()
             self._sct = None
 
-    def grab_frame(self) -> Tuple[Optional[np.ndarray], bool]:
+    def grab_frame(self) -> Tuple[Optional[np.ndarray], bool, bool]:
         """Capture Genshin Impact window (or fallback monitor) as BGR numpy array.
 
         Returns:
-            (frame_bgr, genshin_window_detected)
+            (frame_bgr, genshin_window_detected, genshin_is_foreground)
         """
         if self._sct is None:
-            return None, False
+            return None, False, False
 
         win = find_genshin_window()
         self.last_window = win
         if win is not None and win.found:
+            if not win.is_foreground:
+                # Do NOT capture when user Alt-Tabbed to browser/desktop!
+                return None, True, False
             region = win.to_mss_monitor()
             detected = True
+            is_fg = True
         else:
             monitors = self._sct.monitors
             idx = self.monitor_index if self.monitor_index < len(monitors) else 1
             region = monitors[idx]
             detected = False
+            is_fg = False
 
         raw = self._sct.grab(region)
-        # mss returns BGRA; drop alpha channel to get BGR
         frame = np.asarray(raw, dtype=np.uint8)[:, :, :3].copy()
-        return frame, detected
+        return frame, detected, is_fg
 
 
 def crop_normalized(

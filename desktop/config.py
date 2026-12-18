@@ -32,7 +32,7 @@ class AppConfig:
     show_minimap_overlay: bool = True
     # Normalized ROI boxes (x1, y1, x2, y2) relative to Genshin 16:9 viewport
     # Right-center interaction prompt ("[F] Обычный сундук")
-    prompt_roi: Tuple[float, float, float, float] = (0.55, 0.42, 0.80, 0.65)
+    prompt_roi: Tuple[float, float, float, float] = (0.53, 0.38, 0.82, 0.68)
     # Left-center pickup toast ("Криокул ×1", "Анемокул ×1")
     pickup_roi: Tuple[float, float, float, float] = (0.04, 0.34, 0.34, 0.72)
     # Top-left circular minimap

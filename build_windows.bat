@@ -26,6 +26,7 @@ pyinstaller --noconfirm --windowed --onefile --uac-admin ^
     --name "TeyvatChestTracker" ^
     --collect-all customtkinter ^
     --collect-all rapidocr_onnxruntime ^
+    --collect-all winrt ^
     desktop\main.py
 
 if %errorlevel% equ 0 (

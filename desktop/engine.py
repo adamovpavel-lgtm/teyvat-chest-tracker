@@ -177,6 +177,8 @@ class TrackerEngine:
             f"{kind_label} обнаружен ({src_label}): {event.chest_type.display_ru}"
             + (f" [{event.raw_text}]" if event.raw_text and event.source == "auto" else "")
         )
+        if self.on_marked:
+            self.on_marked(f"{event.chest_type.display_ru} отмечен!")
         self._emit_status()
 
     def _handle_ws_connections(self, count: int) -> None:
@@ -289,16 +291,27 @@ class TrackerEngine:
         frame_counter = 0
         fps_timer = time.time()
 
+        was_in_genshin = False
         try:
             while not self._stop_thread.is_set():
                 loop_start = time.time()
-                frame, genshin_found = capturer.grab_frame()
+                frame, genshin_found, genshin_fg = capturer.grab_frame()
 
                 if genshin_found != self.status.genshin_detected:
                     self.status.genshin_detected = genshin_found
                     if genshin_found:
                         self._log("Окно Genshin Impact найдено.")
                     self._emit_status()
+
+                # When user Alt-Tabs out of Genshin to Yandex Browser, pause tracking cleanly
+                if genshin_found and not genshin_fg:
+                    if was_in_genshin:
+                        self.minimap_tracker.reset()
+                        was_in_genshin = False
+                    self._stop_thread.wait(timeout=0.25)
+                    continue
+
+                was_in_genshin = genshin_fg
 
                 if frame is not None:
                     if self.detector.ocr_available:
@@ -308,7 +321,6 @@ class TrackerEngine:
                             if event is not None:
                                 self._dispatch_chest_event(event)
 
-                        # Check left-side pickup toast for Oculi every 2nd frame to save CPU
                         if self.config.auto_detect_oculus and (frame_counter % 2 == 0):
                             pickup_crop = crop_normalized(frame, self.config.pickup_roi)
                             oculus_event = self.detector.process_pickup_roi(pickup_crop, now=loop_start)
@@ -323,9 +335,22 @@ class TrackerEngine:
                             if delta is not None:
                                 self.ws.broadcast(delta.to_payload())
                                 if delta.teleported and self.config.auto_localize_position:
-                                    # Re-request map snapshot immediately after teleport
                                     self._last_localize_time = 0.0
                                     self.ws.broadcast({"type": "request_map_snapshot"})
+                                elif not delta.teleported:
+                                    # Keep local chest mini-map overlay scrolling smoothly in real time
+                                    with self._map_lock:
+                                        map_img = self._latest_map_bgr
+                                        css_size = self._latest_map_css_size
+                                        if map_img is not None and css_size and css_size[0] > 0 and css_size[1] > 0:
+                                            nx = max(0.05, min(0.95, self._latest_norm_pos[0] + delta.dx / float(css_size[0])))
+                                            ny = max(0.05, min(0.95, self._latest_norm_pos[1] + delta.dy / float(css_size[1])))
+                                            self._latest_norm_pos = (nx, ny)
+                                        else:
+                                            map_img = None
+                                            nx, ny = 0.5, 0.5
+                                    if map_img is not None and self.on_map_update:
+                                        self.on_map_update(map_img, nx, ny)
 
                         if self.config.auto_localize_position:
                             self._try_auto_localize(minimap_crop, now=loop_start)
