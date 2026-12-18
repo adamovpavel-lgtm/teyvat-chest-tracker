@@ -22,7 +22,7 @@ pip install --upgrade pip >nul
 pip install -r requirements.txt
 
 echo Сборка .exe файла...
-pyinstaller --noconfirm --windowed --onefile ^
+pyinstaller --noconfirm --windowed --onefile --uac-admin ^
     --name "TeyvatChestTracker" ^
     --collect-all customtkinter ^
     --collect-all rapidocr_onnxruntime ^

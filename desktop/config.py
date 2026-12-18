@@ -29,6 +29,7 @@ class AppConfig:
     hotkey_toggle: str = "f9"
     hotkey_undo: str = "f10"
     always_on_top: bool = False
+    show_minimap_overlay: bool = True
     # Normalized ROI boxes (x1, y1, x2, y2) relative to Genshin 16:9 viewport
     # Right-center interaction prompt ("[F] Обычный сундук")
     prompt_roi: Tuple[float, float, float, float] = (0.55, 0.42, 0.80, 0.65)

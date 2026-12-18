@@ -496,6 +496,41 @@
     return keywords.some((kw) => lower.includes(kw.toLowerCase()));
   }
 
+  function simulateRealClick(x, y, targetEl) {
+    const el = targetEl || document.elementFromPoint(x, y);
+    if (!el) return;
+    const opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.dispatchEvent(new MouseEvent("click", opts));
+  }
+
+  async function tryCanvasSpiralClick(originX, originY, keywords, chestType, category) {
+    // Fallback when HoYoLAB renders markers on a <canvas> instead of DOM nodes
+    const offsets = [
+      [0, 0], [18, 0], [-18, 0], [0, 18], [0, -18],
+      [26, 26], [-26, 26], [26, -26], [-26, -26],
+      [42, 0], [-42, 0], [0, 42], [0, -42]
+    ];
+    for (const [ox, oy] of offsets) {
+      const px = Math.max(10, Math.min(window.innerWidth - 10, originX + ox));
+      const py = Math.max(10, Math.min(window.innerHeight - 10, originY + oy));
+      simulateRealClick(px, py, null);
+      await sleep(240);
+      const popup = findOpenPopup();
+      if (!popup) continue;
+      const popupText = (popup.innerText || popup.textContent || "").trim();
+      const firstLine =
+        popupText.split("\n").map((s) => s.trim()).filter(Boolean)[0] || "Сундук";
+      if (popupMatchesTarget(popupText, keywords, chestType, category)) {
+        return { popup, title: firstLine, x: px, y: py };
+      }
+      closeOpenPopup();
+      await sleep(80);
+    }
+    return null;
+  }
+
   async function handleCollectibleFound(data) {
     if (isProcessingMark) return;
     isProcessingMark = true;
@@ -509,58 +544,58 @@
       const keywords = data.keywords || ["сундук", "chest", "окул", "oculus"];
 
       const candidates = findCandidatePins(originX, originY, searchRadiusPx);
-      if (candidates.length === 0) {
-        const reason = playerPos
-          ? "рядом с вашей позицией нет неотмеченных меток"
-          : "в видимой области нет меток (прокрутите карту на свой регион)";
-        showToast(`⚠ ${reason}`);
-        sendWS({ type: "mark_failed", reason });
-        return;
-      }
-
-      const maxAttempts = Math.min(5, candidates.length);
       let matchedPin = null;
       let matchedPopup = null;
-      let matchedTitle = data.chest_name_ru || "Метка";
+      let matchedTitle = data.chest_name_ru || "Сундук";
 
-      for (let i = 0; i < maxAttempts; i++) {
-        const cand = candidates[i];
-        cand.el.click();
-        await sleep(280);
+      if (candidates.length > 0) {
+        const maxAttempts = Math.min(5, candidates.length);
+        for (let i = 0; i < maxAttempts; i++) {
+          const cand = candidates[i];
+          simulateRealClick(cand.cx, cand.cy, cand.el);
+          await sleep(280);
 
-        const popup = findOpenPopup();
-        if (!popup) continue;
+          const popup = findOpenPopup();
+          if (!popup) continue;
 
-        const popupText = (popup.innerText || popup.textContent || "").trim();
-        const firstLine =
-          popupText
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean)[0] || matchedTitle;
+          const popupText = (popup.innerText || popup.textContent || "").trim();
+          const firstLine =
+            popupText
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean)[0] || matchedTitle;
 
-        if (popupMatchesTarget(popupText, keywords, chestType, category)) {
-          matchedPin = cand.el;
-          matchedPopup = popup;
-          matchedTitle = firstLine;
-          break;
+          if (popupMatchesTarget(popupText, keywords, chestType, category)) {
+            matchedPin = cand.el;
+            matchedPopup = popup;
+            matchedTitle = firstLine;
+            break;
+          }
+
+          if (
+            !matchedPin &&
+            popupMatchesTarget(
+              popupText,
+              category === "oculus" ? GENERIC_OCULUS_WORDS : GENERIC_CHEST_WORDS,
+              category === "oculus" ? "oculus_unknown" : "unknown",
+              category
+            )
+          ) {
+            matchedPin = cand.el;
+            matchedPopup = popup;
+            matchedTitle = firstLine;
+          } else {
+            closeOpenPopup();
+            await sleep(100);
+          }
         }
-
-        // Fallback: if searching for chest/oculus and found same broad category
-        if (
-          !matchedPin &&
-          popupMatchesTarget(
-            popupText,
-            category === "oculus" ? GENERIC_OCULUS_WORDS : GENERIC_CHEST_WORDS,
-            category === "oculus" ? "oculus_unknown" : "unknown",
-            category
-          )
-        ) {
-          matchedPin = cand.el;
-          matchedPopup = popup;
-          matchedTitle = firstLine;
-        } else {
-          closeOpenPopup();
-          await sleep(100);
+      } else {
+        // Canvas marker fallback
+        const canvasHit = await tryCanvasSpiralClick(originX, originY, keywords, chestType, category);
+        if (canvasHit) {
+          matchedPin = { canvasPoint: { x: canvasHit.x, y: canvasHit.y } };
+          matchedPopup = canvasHit.popup;
+          matchedTitle = canvasHit.title;
         }
       }
 
@@ -583,10 +618,11 @@
       if (markInfo && !markInfo.alreadyMarked) {
         markInfo.btn.click();
         markedHistory.push({ el: matchedPin, title: matchedTitle });
-        showToast(`✓ Отмечено: ${matchedTitle}`);
+        showToast(`✓ Сундук отмечен: ${matchedTitle}`);
         sendWS({ type: "chest_marked", title: matchedTitle, event_id: data.event_id });
         await sleep(180);
         closeOpenPopup();
+        setTimeout(() => captureAndSendMapSnapshot(true), 350);
       } else if (markInfo && markInfo.alreadyMarked) {
         showToast(`ℹ Уже отмечено: ${matchedTitle}`);
         closeOpenPopup();

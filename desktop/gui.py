@@ -8,6 +8,7 @@ from typing import Optional
 from desktop.config import AppConfig
 from desktop.engine import TrackerEngine
 from desktop.models import TrackerStatus
+from desktop.overlay import ChestMiniMapOverlay
 
 try:
     import customtkinter as ctk
@@ -32,6 +33,8 @@ class ChestTrackerApp:
             config=self.config,
             on_log=lambda msg: self._ui_queue.put(("log", msg)),
             on_status=lambda st: self._ui_queue.put(("status", st.to_dict())),
+            on_map_update=lambda img, nx, ny: self._ui_queue.put(("map_update", (img, nx, ny))),
+            on_marked=lambda label: self._ui_queue.put(("marked", label)),
         )
 
         if HAS_CTK:
@@ -44,10 +47,15 @@ class ChestTrackerApp:
             self._build_tk_fallback_ui()
 
         self.root.title("Teyvat Chest Tracker — Genshin Impact")
-        self.root.geometry("560x680")
-        self.root.minsize(500, 600)
+        self.root.geometry("560x730")
+        self.root.minsize(500, 620)
         self.root.attributes("-topmost", bool(self.config.always_on_top))
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        # Compact chest mini-map overlay placed right below Genshin's top-left minimap
+        self.overlay = ChestMiniMapOverlay(self.root)
+        if not self.config.show_minimap_overlay:
+            self.overlay.hide()
 
         self.engine.start_services()
         self._poll_ui_queue()
@@ -140,6 +148,7 @@ class ChestTrackerApp:
         self.var_auto_localize = ctk.BooleanVar(value=self.config.auto_localize_position)
         self.var_auto_mark = ctk.BooleanVar(value=self.config.auto_mark_in_browser)
         self.var_minimap = ctk.BooleanVar(value=self.config.track_minimap)
+        self.var_overlay = ctk.BooleanVar(value=self.config.show_minimap_overlay)
         self.var_topmost = ctk.BooleanVar(value=self.config.always_on_top)
 
         ctk.CTkSwitch(
@@ -167,6 +176,13 @@ class ChestTrackerApp:
             settings,
             text="Сразу нажимать «Отметить» на карте HoYoLAB",
             variable=self.var_auto_mark,
+            command=self._save_settings,
+        ).pack(anchor="w", padx=14, pady=4)
+
+        ctk.CTkSwitch(
+            settings,
+            text="Показывать карту сундуков под миникартой Genshin",
+            variable=self.var_overlay,
             command=self._save_settings,
         ).pack(anchor="w", padx=14, pady=4)
 
@@ -262,6 +278,7 @@ class ChestTrackerApp:
         self.var_auto_localize = tk.BooleanVar(value=self.config.auto_localize_position)
         self.var_auto_mark = tk.BooleanVar(value=self.config.auto_mark_in_browser)
         self.var_minimap = tk.BooleanVar(value=self.config.track_minimap)
+        self.var_overlay = tk.BooleanVar(value=self.config.show_minimap_overlay)
         self.var_topmost = tk.BooleanVar(value=self.config.always_on_top)
         self.lbl_scale = None
 
@@ -285,8 +302,13 @@ class ChestTrackerApp:
         self.config.auto_localize_position = bool(self.var_auto_localize.get())
         self.config.auto_mark_in_browser = bool(self.var_auto_mark.get())
         self.config.track_minimap = bool(self.var_minimap.get())
+        self.config.show_minimap_overlay = bool(self.var_overlay.get())
         self.config.always_on_top = bool(self.var_topmost.get())
         self.root.attributes("-topmost", self.config.always_on_top)
+        if self.config.show_minimap_overlay:
+            self.overlay.show()
+        else:
+            self.overlay.hide()
         self.config.save()
 
     def _append_log(self, msg: str) -> None:
@@ -347,6 +369,15 @@ class ChestTrackerApp:
                     self._append_log(str(payload))
                 elif kind == "status":
                     self._apply_status(payload)
+                    if payload.get("watching"):
+                        self.overlay.set_status_text("Слежение активно...")
+                    else:
+                        self.overlay.set_status_text("На паузе (нажмите F9)")
+                elif kind == "map_update":
+                    img, nx, ny = payload
+                    self.overlay.update_map_crop(img, nx, ny)
+                elif kind == "marked":
+                    self.overlay.show_marked_notification(str(payload))
         except queue.Empty:
             pass
         self.root.after(100, self._poll_ui_queue)
@@ -354,6 +385,7 @@ class ChestTrackerApp:
     def _on_close(self) -> None:
         self.engine.shutdown()
         self.config.save()
+        self.overlay.destroy()
         self.root.destroy()
 
     def run(self) -> None:

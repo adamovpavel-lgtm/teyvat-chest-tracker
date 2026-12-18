@@ -22,10 +22,14 @@ class TrackerEngine:
         config: AppConfig,
         on_log: Optional[Callable[[str], None]] = None,
         on_status: Optional[Callable[[TrackerStatus], None]] = None,
+        on_map_update: Optional[Callable[[Any, float, float], None]] = None,
+        on_marked: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.config = config
         self.on_log = on_log
         self.on_status = on_status
+        self.on_map_update = on_map_update
+        self.on_marked = on_marked
 
         self.status = TrackerStatus()
         self._watching = False
@@ -46,6 +50,7 @@ class TrackerEngine:
         self._map_lock = threading.Lock()
         self._latest_map_bgr: Optional[Any] = None
         self._latest_map_css_size: Optional[Tuple[int, int]] = None
+        self._latest_norm_pos: Tuple[float, float] = (0.5, 0.5)
         self._last_localize_time: float = 0.0
         self._last_snapshot_request: float = 0.0
 
@@ -189,9 +194,11 @@ class TrackerEngine:
     def _handle_browser_message(self, data: Dict[str, Any]) -> None:
         msg_type = data.get("type")
         if msg_type == "chest_marked":
-            pin_title = data.get("title") or "Метка"
+            pin_title = data.get("title") or "Сундук"
             self.status.total_marked += 1
-            self._log(f"Отмечено на карте HoYoLAB: {pin_title}")
+            self._log(f"✓ Отмечено на карте HoYoLAB: {pin_title}")
+            if self.on_marked:
+                self.on_marked(f"{pin_title} отмечен!")
             self._emit_status()
         elif msg_type == "chest_unmarked":
             pin_title = data.get("title") or "Метка"
@@ -204,6 +211,19 @@ class TrackerEngine:
         elif msg_type == "anchor_set":
             self.minimap_tracker.reset()
             self.status.position_locked = True
+            ax = float(data.get("x") or 0)
+            ay = float(data.get("y") or 0)
+            with self._map_lock:
+                if self._latest_map_css_size and ax > 0 and ay > 0:
+                    cw, ch = self._latest_map_css_size
+                    self._latest_norm_pos = (
+                        max(0.05, min(0.95, ax / max(1.0, float(cw)))),
+                        max(0.05, min(0.95, ay / max(1.0, float(ch)))),
+                    )
+                map_copy = self._latest_map_bgr
+                nx, ny = self._latest_norm_pos
+            if map_copy is not None and self.on_map_update:
+                self.on_map_update(map_copy, nx, ny)
             self._log("Позиция игрока привязана на карте HoYoLAB.")
             self._emit_status()
         elif msg_type == "map_snapshot":
@@ -215,8 +235,10 @@ class TrackerEngine:
                 with self._map_lock:
                     self._latest_map_bgr = decoded
                     self._latest_map_css_size = (vw, vh) if vw > 0 and vh > 0 else None
-                    # Trigger localization on next frame
+                    nx, ny = self._latest_norm_pos
                     self._last_localize_time = 0.0
+                if self.on_map_update:
+                    self.on_map_update(decoded, nx, ny)
 
     def _try_auto_localize(self, minimap_crop: Any, now: float) -> None:
         if not self.config.auto_localize_position or not self.status.browser_connected:
@@ -247,6 +269,13 @@ class TrackerEngine:
         if loc is not None:
             was_locked = self.status.position_locked
             self.status.position_locked = True
+            if css_size and css_size[0] > 0 and css_size[1] > 0:
+                nx = max(0.05, min(0.95, loc.x / float(css_size[0])))
+                ny = max(0.05, min(0.95, loc.y / float(css_size[1])))
+                with self._map_lock:
+                    self._latest_norm_pos = (nx, ny)
+                if self.on_map_update:
+                    self.on_map_update(map_img, nx, ny)
             self.ws.broadcast(loc.to_payload())
             if not was_locked:
                 self._log(
