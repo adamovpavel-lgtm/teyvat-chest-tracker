@@ -1,5 +1,16 @@
 # Teyvat Chest Tracker (Genshin Impact)
 
+## ⬇️ Скачать готовую программу для Windows
+
+👉 **[Скачать TeyvatChestTracker-Windows.zip (прямая ссылка)](https://github.com/adamovpavel-lgtm/teyvat-chest-tracker/releases/latest/download/TeyvatChestTracker-Windows.zip)**
+
+Внутри одного архива уже есть всё нужное (Python устанавливать не нужно):
+- `TeyvatChestTracker.exe` — сама программа (просто запустить)
+- `extension/` — расширение для браузера (Chrome / Edge / Яндекс / Opera)
+- `КАК_ЗАПУСТИТЬ.txt` — короткая инструкция на 3 шага
+
+---
+
 Безопасная Windows-программа + расширение для браузера, которые автоматически отслеживают открытие сундуков в **Genshin Impact** по экрану и отмечают их на официальной интерактивной карте Тейвата **HoYoLAB** (`act.hoyolab.com`).
 
 > **Безопасность аккаунта:** программа **не читает память игры**, не внедряется в процесс Genshin Impact и не модифицирует файлы игры. Используется только пассивный захват экрана (как OBS / скриншоты) и локальное соединение с браузером.

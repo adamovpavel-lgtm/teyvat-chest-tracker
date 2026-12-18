@@ -1,9 +1,12 @@
-name: Build Windows EXE
+name: Build and Release Windows EXE
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -33,11 +36,24 @@ jobs:
             --collect-all rapidocr_onnxruntime `
             desktop\main.py
 
-      - name: Upload Windows EXE artifact
-        uses: actions/upload-artifact@v4
+      - name: Package TeyvatChestTracker-Windows.zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release_pkg | Out-Null
+          Copy-Item dist\TeyvatChestTracker.exe release_pkg\
+          Copy-Item -Recurse extension release_pkg\extension
+          Copy-Item КАК_ЗАПУСТИТЬ.txt release_pkg\
+          Compress-Archive -Path release_pkg\* -DestinationPath TeyvatChestTracker-Windows.zip -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: TeyvatChestTracker-Windows
-          path: |
-            dist/TeyvatChestTracker.exe
-            extension/
-            README.md
+          tag_name: v1.0.0
+          name: "Teyvat Chest Tracker v1.0.0 (Windows)"
+          body: |
+            ### Скачать и запустить (без установки Python)
+            1. Скачай файл **`TeyvatChestTracker-Windows.zip`** ниже и распакуй в любую папку.
+            2. Загрузи папку `extension` в браузер (`chrome://extensions` → Режим разработчика → Загрузить распакованное).
+            3. Запусти **`TeyvatChestTracker.exe`** и нажми **«Включить слежение» (F9)**.
+          files: TeyvatChestTracker-Windows.zip
+          make_latest: true
