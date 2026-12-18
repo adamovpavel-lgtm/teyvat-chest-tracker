@@ -1,16 +1,33 @@
 from __future__ import annotations
 
+import base64
 import time
-from typing import Optional
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-from desktop.models import MovementDelta
+from desktop.models import LocalizedPosition, MovementDelta
 
 try:
     import cv2
 except ImportError:
     cv2 = None
+
+
+def decode_base64_image(data_url_or_b64: str) -> Optional[np.ndarray]:
+    """Decode a base64 JPEG/PNG string (or data URL) into an OpenCV BGR image."""
+    if not data_url_or_b64 or cv2 is None:
+        return None
+    raw_b64 = data_url_or_b64
+    if "," in raw_b64:
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        buf = base64.b64decode(raw_b64)
+        arr = np.frombuffer(buf, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        return img
+    except Exception:
+        return None
 
 
 class MinimapTracker:
@@ -61,7 +78,6 @@ class MinimapTracker:
         if std_val < 5.0 or mean_val > 245.0 or mean_val < 8.0:
             return None
 
-        # Normalize contrast inside the ring
         masked = resized * self._ring_mask
         valid = masked[self._ring_mask > 0.5]
         if valid.size == 0:
@@ -77,7 +93,6 @@ class MinimapTracker:
         patch = self._preprocess(minimap_bgr)
 
         if patch is None:
-            # Loading screen or invalid minimap -> likely teleporting
             if self._prev_patch is not None:
                 self._prev_patch = None
                 return MovementDelta(dx=0.0, dy=0.0, teleported=True, confidence=0.0, timestamp=ts)
@@ -90,7 +105,6 @@ class MinimapTracker:
         (shift_x, shift_y), response = cv2.phaseCorrelate(self._prev_patch, patch)
         self._prev_patch = patch
 
-        # Detect sudden scene jump (teleport / domain entry / map opened)
         if response < 0.08:
             self._low_corr_streak += 1
             if self._low_corr_streak >= 2:
@@ -101,16 +115,12 @@ class MinimapTracker:
             return None
 
         self._low_corr_streak = 0
-
-        # Ignore weak correlation or tiny sub-pixel jitter
         if response < 0.16:
             return None
 
-        # Terrain shifts opposite to player movement direction
         player_dx = -float(shift_x) * self.scale_factor
         player_dy = -float(shift_y) * self.scale_factor
 
-        # Clamp unrealistic single-frame jumps (e.g. menu open)
         if abs(player_dx) > 28.0 * self.scale_factor or abs(player_dy) > 28.0 * self.scale_factor:
             return None
 
@@ -122,5 +132,119 @@ class MinimapTracker:
             dy=player_dy,
             teleported=False,
             confidence=float(response),
+            timestamp=ts,
+        )
+
+
+class AutoLocalizer:
+    """Automatically locates the player's minimap inside a HoYoLAB map viewport screenshot.
+
+    Uses multi-scale masked template matching (TM_CCOEFF_NORMED) on terrain features so
+    the user does not need to manually anchor their position with Alt+Click.
+    """
+
+    WORK_WIDTH = 640
+    BASE_TEMPLATE_SIZE = 96
+    DEFAULT_SCALES: Tuple[float, ...] = (0.35, 0.45, 0.56, 0.70, 0.85, 1.0, 1.2)
+
+    def __init__(self, min_confidence: float = 0.42) -> None:
+        self.min_confidence = min_confidence
+        self._last_good_scale: Optional[float] = None
+
+    @staticmethod
+    def _build_u8_ring_mask(size: int) -> np.ndarray:
+        yy, xx = np.ogrid[:size, :size]
+        cx = cy = size / 2.0
+        dist_sq = (xx - cx) ** 2 + (yy - cy) ** 2
+        r_inner = (size * 0.18) ** 2
+        r_outer = (size * 0.43) ** 2
+        mask = ((dist_sq >= r_inner) & (dist_sq <= r_outer)).astype(np.uint8) * 255
+        return mask
+
+    def locate(
+        self,
+        minimap_bgr: np.ndarray,
+        map_viewport_bgr: np.ndarray,
+        viewport_css_size: Optional[Tuple[int, int]] = None,
+        scales: Optional[Sequence[float]] = None,
+        now: Optional[float] = None,
+    ) -> Optional[LocalizedPosition]:
+        """Find where `minimap_bgr` appears inside `map_viewport_bgr`.
+
+        Returns a LocalizedPosition in browser CSS viewport coordinates, or None if not confident.
+        """
+        if cv2 is None or minimap_bgr is None or map_viewport_bgr is None:
+            return None
+        if minimap_bgr.size == 0 or map_viewport_bgr.size == 0:
+            return None
+
+        ts = now if now is not None else time.time()
+        map_h, map_w = map_viewport_bgr.shape[:2]
+        if map_w < 120 or map_h < 120:
+            return None
+
+        # Downscale map viewport to consistent working size for fast CPU matching
+        work_scale = min(1.0, self.WORK_WIDTH / float(map_w))
+        work_w = max(120, int(round(map_w * work_scale)))
+        work_h = max(120, int(round(map_h * work_scale)))
+
+        map_gray = cv2.cvtColor(map_viewport_bgr, cv2.COLOR_BGR2GRAY)
+        if work_scale < 1.0:
+            map_gray = cv2.resize(map_gray, (work_w, work_h), interpolation=cv2.INTER_AREA)
+        # Mild blur reduces crisp map pin overlays and emphasizes terrain shape
+        map_gray = cv2.GaussianBlur(map_gray, (3, 3), 0.8)
+
+        mini_gray = cv2.cvtColor(minimap_bgr, cv2.COLOR_BGR2GRAY)
+        if float(np.std(mini_gray)) < 6.0:
+            return None
+        mini_gray = cv2.GaussianBlur(mini_gray, (3, 3), 0.8)
+
+        scale_candidates = list(scales or self.DEFAULT_SCALES)
+        if self._last_good_scale is not None:
+            # Refine around last known zoom level too
+            for mult in (0.9, 1.0, 1.1):
+                s = round(self._last_good_scale * mult, 3)
+                if 0.25 <= s <= 1.5 and s not in scale_candidates:
+                    scale_candidates.append(s)
+
+        best_score = -1.0
+        best_center = (0.0, 0.0)
+        best_scale = 1.0
+
+        for s in scale_candidates:
+            tpl_size = int(round(self.BASE_TEMPLATE_SIZE * s))
+            if tpl_size < 24 or tpl_size >= min(work_w, work_h) - 8:
+                continue
+
+            tpl = cv2.resize(mini_gray, (tpl_size, tpl_size), interpolation=cv2.INTER_AREA)
+            mask = self._build_u8_ring_mask(tpl_size)
+
+            try:
+                res = cv2.matchTemplate(map_gray, tpl, cv2.TM_CCOEFF_NORMED, mask=mask)
+            except Exception:
+                res = cv2.matchTemplate(map_gray, tpl, cv2.TM_CCOEFF_NORMED)
+
+            res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            if float(max_val) > best_score:
+                best_score = float(max_val)
+                best_center = (max_loc[0] + tpl_size / 2.0, max_loc[1] + tpl_size / 2.0)
+                best_scale = float(s)
+
+        if best_score < self.min_confidence:
+            return None
+
+        self._last_good_scale = best_scale
+
+        # Map working image coordinates back to browser CSS viewport coordinates
+        css_w, css_h = viewport_css_size if viewport_css_size else (map_w, map_h)
+        css_x = (best_center[0] / float(work_w)) * float(css_w)
+        css_y = (best_center[1] / float(work_h)) * float(css_h)
+
+        return LocalizedPosition(
+            x=css_x,
+            y=css_y,
+            confidence=best_score,
+            scale=best_scale,
             timestamp=ts,
         )

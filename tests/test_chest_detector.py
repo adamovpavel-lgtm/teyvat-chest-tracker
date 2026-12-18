@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from desktop.chest_detector import ChestDetector, classify_chest_text
-from desktop.models import ChestType
+from desktop.chest_detector import ChestDetector, classify_chest_text, classify_oculus_text
+from desktop.models import ChestType, CollectibleType
 
 
 class TestChestClassifier(unittest.TestCase):
@@ -87,6 +87,40 @@ class TestChestDetectorStateMachine(unittest.TestCase):
         detector.process_roi(dummy, now=31.0)
         second = detector.notify_interact_key(now=31.2)
         self.assertIsNone(second)
+
+
+class TestOculusDetection(unittest.TestCase):
+    def test_oculus_classification_ru_and_en(self) -> None:
+        self.assertEqual(classify_oculus_text("Криокул ×1"), CollectibleType.CRYOCULUS)
+        self.assertEqual(classify_oculus_text("Пирокул"), CollectibleType.PYROCULUS)
+        self.assertEqual(classify_oculus_text("Гидрокул x1"), CollectibleType.HYDROCULUS)
+        self.assertEqual(classify_oculus_text("Дендрокул"), CollectibleType.DENDROCULUS)
+        self.assertEqual(classify_oculus_text("Электрокул"), CollectibleType.ELECTROCULUS)
+        self.assertEqual(classify_oculus_text("Геокул"), CollectibleType.GEOCULUS)
+        self.assertEqual(classify_oculus_text("Анемокул"), CollectibleType.ANEMOCULUS)
+        self.assertEqual(classify_oculus_text("Cryoculus"), CollectibleType.CRYOCULUS)
+        self.assertEqual(classify_oculus_text("Багровый агат ×1"), CollectibleType.CRIMSON_AGATE)
+        self.assertIsNone(classify_oculus_text("Мята ×1"))
+
+    def test_pickup_roi_emits_oculus_with_cooldown(self) -> None:
+        detector = ChestDetector(
+            oculus_cooldown_sec=5.0,
+            ocr_callable=lambda _img: [("Криокул ×1", 0.96)],
+        )
+        dummy = object()
+        first = detector.process_pickup_roi(dummy, now=100.0)
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertEqual(first.chest_type, CollectibleType.CRYOCULUS)
+        self.assertEqual(first.to_payload()["category"], "oculus")
+
+        # Toast still fading 2 seconds later -> blocked by cooldown
+        second = detector.process_pickup_roi(dummy, now=102.0)
+        self.assertIsNone(second)
+
+        # Next Cryoculus 6 seconds later -> emits
+        third = detector.process_pickup_roi(dummy, now=106.0)
+        self.assertIsNotNone(third)
 
 
 if __name__ == "__main__":

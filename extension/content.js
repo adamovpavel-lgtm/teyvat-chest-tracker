@@ -10,8 +10,10 @@
   let reconnectTimer = null;
   let anchorMode = false;
   let playerPos = null; // { x, y } in viewport coordinates
-  let markedHistory = []; // stack of { element, title }
+  let markedHistory = []; // stack of { el, title }
   let isProcessingMark = false;
+  let snapshotCooldown = 0;
+  let panDebounceTimer = null;
 
   // UI elements
   let hudEl = null;
@@ -37,11 +39,12 @@
       </div>
       <div id="tct-status-text">Ожидание Windows-программы...</div>
       <div class="tct-btn-row">
-        <button id="tct-btn-anchor" class="tct-btn">📍 Моя позиция</button>
-        <button id="tct-btn-undo" class="tct-btn">↩ Отмена</button>
+        <button id="tct-btn-locate" class="tct-btn">🎯 Найти меня</button>
+        <button id="tct-btn-anchor" class="tct-btn">📍 Вручную</button>
+        <button id="tct-btn-undo" class="tct-btn">↩</button>
       </div>
       <div id="tct-hint">
-        Нажмите «Моя позиция» (или Alt+клик по карте), чтобы указать, где вы сейчас стоите.
+        Позиция определяется автоматически по миникарте (сундуки + окулы). При желании можно указать вручную через Alt+клик.
       </div>
     `;
     document.body.appendChild(hudEl);
@@ -49,6 +52,12 @@
     dotEl = document.getElementById("tct-status-dot");
     statusTextEl = document.getElementById("tct-status-text");
     anchorBtnEl = document.getElementById("tct-btn-anchor");
+
+    document.getElementById("tct-btn-locate").addEventListener("click", (e) => {
+      e.stopPropagation();
+      captureAndSendMapSnapshot(true);
+      showToast("🎯 Определяю вашу позицию по миникарте...");
+    });
 
     anchorBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -68,7 +77,7 @@
     toastEl.id = "tct-toast";
     document.body.appendChild(toastEl);
 
-    // Allow anchoring via click in anchor mode OR Alt+Click anywhere on the map
+    // Optional manual anchor via button or Alt+Click
     document.addEventListener(
       "click",
       (e) => {
@@ -78,36 +87,62 @@
           e.stopPropagation();
           setPlayerPosition(e.clientX, e.clientY);
           if (anchorMode) toggleAnchorMode(false);
-          showToast("📍 Позиция игрока привязана!");
+          showToast("📍 Позиция игрока привязана вручную!");
           sendWS({ type: "anchor_set", x: e.clientX, y: e.clientY });
         }
       },
       true
     );
 
-    // Track manual map panning by mouse drag so the player marker moves with the map
+    // Track map panning & zooming so marker moves with map and refreshes auto-localization
     let dragging = false;
+    let dragMoved = false;
     let dragLastX = 0;
     let dragLastY = 0;
+
     document.addEventListener("mousedown", (e) => {
       if (hudEl && hudEl.contains(e.target)) return;
       if (e.button === 0 && !anchorMode && !e.altKey) {
         dragging = true;
+        dragMoved = false;
         dragLastX = e.clientX;
         dragLastY = e.clientY;
       }
     });
+
     document.addEventListener("mousemove", (e) => {
-      if (!dragging || !playerPos) return;
+      if (!dragging) return;
       const dx = e.clientX - dragLastX;
       const dy = e.clientY - dragLastY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragMoved = true;
       dragLastX = e.clientX;
       dragLastY = e.clientY;
-      setPlayerPosition(playerPos.x + dx, playerPos.y + dy, false);
+      if (playerPos) {
+        setPlayerPosition(playerPos.x + dx, playerPos.y + dy, false);
+      }
     });
+
     document.addEventListener("mouseup", () => {
+      if (dragging && dragMoved) {
+        scheduleSnapshotAfterPan();
+      }
       dragging = false;
     });
+
+    document.addEventListener(
+      "wheel",
+      () => {
+        scheduleSnapshotAfterPan();
+      },
+      { passive: true }
+    );
+  }
+
+  function scheduleSnapshotAfterPan() {
+    clearTimeout(panDebounceTimer);
+    panDebounceTimer = setTimeout(() => {
+      captureAndSendMapSnapshot(false);
+    }, 650);
   }
 
   function toggleAnchorMode(force) {
@@ -115,7 +150,7 @@
     document.body.classList.toggle("tct-anchor-mode", anchorMode);
     if (anchorBtnEl) {
       anchorBtnEl.classList.toggle("active", anchorMode);
-      anchorBtnEl.textContent = anchorMode ? "Кликните по карте..." : "📍 Моя позиция";
+      anchorBtnEl.textContent = anchorMode ? "Кликните..." : "📍 Вручную";
     }
   }
 
@@ -157,6 +192,37 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Map Viewport Snapshot for Auto-Localization
+  // ---------------------------------------------------------------------------
+  function captureAndSendMapSnapshot(force = false) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (document.hidden) return;
+    const now = Date.now();
+    if (!force && now - snapshotCooldown < 2000) return;
+    snapshotCooldown = now;
+
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+      return;
+    }
+
+    // Briefly hide our own blue dot so template matching sees pure map terrain
+    const prevDisplay = markerEl ? markerEl.style.visibility : "";
+    if (markerEl) markerEl.style.visibility = "hidden";
+
+    chrome.runtime.sendMessage({ type: "capture_map_tab" }, (resp) => {
+      if (markerEl) markerEl.style.visibility = prevDisplay;
+      if (resp && resp.ok && resp.dataUrl) {
+        sendWS({
+          type: "map_snapshot",
+          image: resp.dataUrl,
+          viewport_w: window.innerWidth,
+          viewport_h: window.innerHeight
+        });
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // WebSocket Bridge
   // ---------------------------------------------------------------------------
   function sendWS(payload) {
@@ -180,6 +246,7 @@
 
     ws.onopen = () => {
       setConnectionStatus(true);
+      setTimeout(() => captureAndSendMapSnapshot(true), 500);
     };
 
     ws.onmessage = (event) => {
@@ -214,6 +281,24 @@
 
     if (data.type === "tracker_state") {
       setConnectionStatus(true, Boolean(data.watching));
+      if (data.watching) {
+        captureAndSendMapSnapshot(false);
+      }
+      return;
+    }
+
+    if (data.type === "request_map_snapshot") {
+      captureAndSendMapSnapshot(false);
+      return;
+    }
+
+    if (data.type === "player_position") {
+      const wasAnchored = Boolean(playerPos);
+      setPlayerPosition(Number(data.x) || window.innerWidth / 2, Number(data.y) || window.innerHeight / 2, true);
+      if (!wasAnchored) {
+        const pct = Math.round((Number(data.confidence) || 0) * 100);
+        showToast(`🎯 Позиция найдена автоматически (${pct}%)`);
+      }
       return;
     }
 
@@ -222,7 +307,8 @@
         if (markerEl && playerPos) {
           markerEl.classList.add("teleported");
         }
-        showToast("🌀 Обнаружен телепорт — обновите позицию (Alt+клик по карте)");
+        showToast("🌀 Телепорт — ищу новую позицию на карте...");
+        captureAndSendMapSnapshot(true);
         return;
       }
       if (playerPos) {
@@ -232,7 +318,7 @@
     }
 
     if (data.type === "chest_opened") {
-      handleChestOpened(data);
+      handleCollectibleFound(data);
       return;
     }
 
@@ -264,7 +350,6 @@
     if (!Number.isNaN(opacity) && opacity < 0.72) {
       return true;
     }
-    // Check child icon opacity as well
     const img = el.querySelector("img, .map-point__icon, .icon");
     if (img) {
       const imgOpacity = parseFloat(window.getComputedStyle(img).opacity || "1");
@@ -295,7 +380,6 @@
         if (rect.width < 8 || rect.height < 8 || rect.width > 120 || rect.height > 120) {
           continue;
         }
-        // Must be inside visible viewport
         if (
           rect.right < 0 ||
           rect.bottom < 0 ||
@@ -352,25 +436,12 @@
   }
 
   function findMarkButtonInPopup(popupEl) {
-    const markWords = [
-      "отметить",
-      "скрыть",
-      "найдено",
-      "mark",
-      "hide",
-      "found"
-    ];
-    const unmarkWords = [
-      "отмечено",
-      "снять",
-      "убрать",
-      "показать",
-      "marked",
-      "unmark",
-      "show"
-    ];
+    const markWords = ["отметить", "скрыть", "найдено", "mark", "hide", "found"];
+    const unmarkWords = ["отмечено", "снять", "убрать", "показать", "marked", "unmark", "show"];
 
-    const buttons = popupEl.querySelectorAll("button, [role='button'], .btn, [class*='mark'], [class*='btn']");
+    const buttons = popupEl.querySelectorAll(
+      "button, [role='button'], .btn, [class*='mark'], [class*='btn']"
+    );
     for (const btn of buttons) {
       const text = (btn.innerText || btn.textContent || "").trim().toLowerCase();
       if (!text) continue;
@@ -384,19 +455,48 @@
     return null;
   }
 
-  function popupMatchesChest(popupText, keywords, chestType) {
+  const GENERIC_CHEST_WORDS = ["сундук", "chest"];
+  const GENERIC_OCULUS_WORDS = [
+    "окул",
+    "oculus",
+    "анемокул",
+    "геокул",
+    "электрокул",
+    "дендрокул",
+    "гидрокул",
+    "пирокул",
+    "криокул",
+    "багровый агат",
+    "crimson agate",
+    "светоносный кристалл",
+    "lumenspar",
+    "духовный карп",
+    "spirit carp"
+  ];
+
+  function popupMatchesTarget(popupText, keywords, chestType, category) {
     const lower = (popupText || "").toLowerCase();
-    const genericChestWords = ["сундук", "chest"];
-    if (!genericChestWords.some((w) => lower.includes(w))) {
-      return false;
+    const isChest = GENERIC_CHEST_WORDS.some((w) => lower.includes(w));
+    const isOculus = GENERIC_OCULUS_WORDS.some((w) => lower.includes(w));
+
+    if (category === "oculus") {
+      if (!isOculus) return false;
+      if (chestType === "oculus_unknown" || !Array.isArray(keywords) || keywords.length === 0) {
+        return true;
+      }
+      return keywords.some((kw) => lower.includes(kw.toLowerCase()));
     }
-    if (!chestType || chestType === "unknown" || !Array.isArray(keywords) || keywords.length === 0) {
-      return true;
+
+    if (chestType === "unknown") {
+      return isChest || isOculus;
     }
+
+    if (!isChest) return false;
+    if (!Array.isArray(keywords) || keywords.length === 0) return true;
     return keywords.some((kw) => lower.includes(kw.toLowerCase()));
   }
 
-  async function handleChestOpened(data) {
+  async function handleCollectibleFound(data) {
     if (isProcessingMark) return;
     isProcessingMark = true;
 
@@ -405,24 +505,24 @@
       const originY = playerPos ? playerPos.y : window.innerHeight / 2;
       const autoMark = data.auto_mark !== false;
       const chestType = data.chest_type || "unknown";
-      const keywords = data.keywords || ["сундук", "chest"];
+      const category = data.category || "chest";
+      const keywords = data.keywords || ["сундук", "chest", "окул", "oculus"];
 
       const candidates = findCandidatePins(originX, originY, searchRadiusPx);
       if (candidates.length === 0) {
         const reason = playerPos
           ? "рядом с вашей позицией нет неотмеченных меток"
-          : "в центре карты нет неотмеченных меток (укажите позицию через Alt+клик)";
+          : "в видимой области нет меток (прокрутите карту на свой регион)";
         showToast(`⚠ ${reason}`);
         sendWS({ type: "mark_failed", reason });
         return;
       }
 
-      const maxAttempts = Math.min(4, candidates.length);
+      const maxAttempts = Math.min(5, candidates.length);
       let matchedPin = null;
       let matchedPopup = null;
-      let matchedTitle = data.chest_name_ru || "Сундук";
+      let matchedTitle = data.chest_name_ru || "Метка";
 
-      // First pass: look for exact chest type match; second pass: any chest
       for (let i = 0; i < maxAttempts; i++) {
         const cand = candidates[i];
         cand.el.click();
@@ -432,16 +532,29 @@
         if (!popup) continue;
 
         const popupText = (popup.innerText || popup.textContent || "").trim();
-        const firstLine = popupText.split("\n").map((s) => s.trim()).filter(Boolean)[0] || matchedTitle;
+        const firstLine =
+          popupText
+            .split("\n")
+            .map((s) => s.trim())
+            .filter(Boolean)[0] || matchedTitle;
 
-        if (popupMatchesChest(popupText, keywords, chestType)) {
+        if (popupMatchesTarget(popupText, keywords, chestType, category)) {
           matchedPin = cand.el;
           matchedPopup = popup;
           matchedTitle = firstLine;
           break;
         }
-        // If OCR was specific but pin is another chest type, remember as fallback
-        if (!matchedPin && popupMatchesChest(popupText, ["сундук", "chest"], "unknown")) {
+
+        // Fallback: if searching for chest/oculus and found same broad category
+        if (
+          !matchedPin &&
+          popupMatchesTarget(
+            popupText,
+            category === "oculus" ? GENERIC_OCULUS_WORDS : GENERIC_CHEST_WORDS,
+            category === "oculus" ? "oculus_unknown" : "unknown",
+            category
+          )
+        ) {
           matchedPin = cand.el;
           matchedPopup = popup;
           matchedTitle = firstLine;
@@ -452,14 +565,17 @@
       }
 
       if (!matchedPin || !matchedPopup) {
-        const reason = "рядом не найдена метка сундука (включите фильтр сундуков на карте)";
+        const reason =
+          category === "oculus"
+            ? "рядом не найдена метка окула (включите фильтр окулов на карте)"
+            : "рядом не найдена метка сундука (включите фильтр сундуков на карте)";
         showToast(`⚠ ${reason}`);
         sendWS({ type: "mark_failed", reason });
         return;
       }
 
       if (!autoMark) {
-        showToast(`🔍 Найден: ${matchedTitle} (нажмите «Отметить» вручную)`);
+        showToast(`🔍 Найдено: ${matchedTitle} (нажмите «Отметить» вручную)`);
         return;
       }
 
@@ -475,7 +591,7 @@
         showToast(`ℹ Уже отмечено: ${matchedTitle}`);
         closeOpenPopup();
       } else {
-        showToast(`🔍 Открыт сундук: ${matchedTitle}`);
+        showToast(`🔍 Открыта метка: ${matchedTitle}`);
       }
     } finally {
       isProcessingMark = false;
@@ -515,7 +631,9 @@
     if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({ type: "get_settings" }, (settings) => {
         if (settings && settings.wsUrl) wsUrl = settings.wsUrl;
-        if (settings && settings.searchRadiusPx) searchRadiusPx = Number(settings.searchRadiusPx) || DEFAULT_RADIUS_PX;
+        if (settings && settings.searchRadiusPx) {
+          searchRadiusPx = Number(settings.searchRadiusPx) || DEFAULT_RADIUS_PX;
+        }
         connectWS();
       });
     } else {

@@ -4,9 +4,10 @@ import unittest
 
 try:
     import numpy as np
-    from desktop.minimap_tracker import MinimapTracker, cv2
+    from desktop.minimap_tracker import AutoLocalizer, MinimapTracker, cv2
 except ImportError:
     np = None
+    AutoLocalizer = None
     MinimapTracker = None
     cv2 = None
 
@@ -46,6 +47,25 @@ class TestMinimapTracker(unittest.TestCase):
         self.assertIsNotNone(delta)
         assert delta is not None
         self.assertTrue(delta.teleported)
+
+    def test_auto_localizer_finds_minimap_in_viewport(self) -> None:
+        rng = np.random.default_rng(123)
+        # Create a 640x480 synthetic textured map viewport
+        map_img = rng.integers(30, 230, size=(480, 640, 3), dtype=np.uint8)
+        map_img = cv2.GaussianBlur(map_img, (7, 7), 2.0)
+
+        # Extract a 96x96 patch centered at (410, 260) as the player's minimap
+        cx, cy = 410, 260
+        half = 48
+        minimap = map_img[cy - half : cy + half, cx - half : cx + half].copy()
+
+        localizer = AutoLocalizer(min_confidence=0.4)
+        loc = localizer.locate(minimap, map_img, viewport_css_size=(1280, 960), scales=(1.0,))
+        self.assertIsNotNone(loc)
+        assert loc is not None
+        # Expected CSS coordinates are 2x map_img coordinates: (820, 520)
+        self.assertAlmostEqual(loc.x, 820.0, delta=12.0)
+        self.assertAlmostEqual(loc.y, 520.0, delta=12.0)
 
 
 if __name__ == "__main__":

@@ -71,7 +71,7 @@ class ChestTrackerApp:
 
         ctk.CTkLabel(
             header,
-            text="Безопасный трекер сундуков по экрану для карты HoYoLAB",
+            text="Безопасный трекер сундуков и окулов по экрану для карты HoYoLAB",
             font=ctk.CTkFont(size=12),
             text_color="#9AA5C2",
         ).pack(anchor="w", padx=16, pady=(0, 12))
@@ -96,8 +96,8 @@ class ChestTrackerApp:
 
         self.lbl_genshin = self._make_status_card(status_frame, 0, 0, "Окно Genshin Impact", "Ожидание...")
         self.lbl_browser = self._make_status_card(status_frame, 0, 1, "Карта HoYoLAB", "Не подключена")
-        self.lbl_ocr = self._make_status_card(status_frame, 1, 0, "Распознавание (OCR)", "Проверка...")
-        self.lbl_count = self._make_status_card(status_frame, 1, 1, "Отмечено сундуков", "0")
+        self.lbl_pos = self._make_status_card(status_frame, 1, 0, "Автопозиция игрока", "Поиск...")
+        self.lbl_count = self._make_status_card(status_frame, 1, 1, "Отмечено меток", "0")
 
         # Quick Actions
         actions = ctk.CTkFrame(self.root, fg_color="transparent")
@@ -136,28 +136,37 @@ class ChestTrackerApp:
         settings.pack(fill="x", padx=16, pady=(0, 10))
 
         self.var_auto_detect = ctk.BooleanVar(value=self.config.auto_detect_chest)
+        self.var_auto_oculus = ctk.BooleanVar(value=self.config.auto_detect_oculus)
+        self.var_auto_localize = ctk.BooleanVar(value=self.config.auto_localize_position)
         self.var_auto_mark = ctk.BooleanVar(value=self.config.auto_mark_in_browser)
         self.var_minimap = ctk.BooleanVar(value=self.config.track_minimap)
         self.var_topmost = ctk.BooleanVar(value=self.config.always_on_top)
 
         ctk.CTkSwitch(
             settings,
-            text="Автоматически распознавать открытие сундуков на экране",
+            text="Авто-распознавание сундуков на экране",
             variable=self.var_auto_detect,
             command=self._save_settings,
         ).pack(anchor="w", padx=14, pady=(10, 4))
 
         ctk.CTkSwitch(
             settings,
-            text="Сразу нажимать «Отметить» на карте HoYoLAB",
-            variable=self.var_auto_mark,
+            text="Авто-распознавание окулов (Криокул, Пирокул, Гидрокул и др.)",
+            variable=self.var_auto_oculus,
             command=self._save_settings,
         ).pack(anchor="w", padx=14, pady=4)
 
         ctk.CTkSwitch(
             settings,
-            text="Отслеживать перемещение игрока по миникарте",
-            variable=self.var_minimap,
+            text="Автоматически определять мою позицию на карте HoYoLAB",
+            variable=self.var_auto_localize,
+            command=self._save_settings,
+        ).pack(anchor="w", padx=14, pady=4)
+
+        ctk.CTkSwitch(
+            settings,
+            text="Сразу нажимать «Отметить» на карте HoYoLAB",
+            variable=self.var_auto_mark,
             command=self._save_settings,
         ).pack(anchor="w", padx=14, pady=4)
 
@@ -237,8 +246,8 @@ class ChestTrackerApp:
         self.lbl_genshin.pack(anchor="w", padx=12)
         self.lbl_browser = tk.Label(self.root, text="Карта HoYoLAB: Не подключена")
         self.lbl_browser.pack(anchor="w", padx=12)
-        self.lbl_ocr = tk.Label(self.root, text="OCR: Проверка...")
-        self.lbl_ocr.pack(anchor="w", padx=12)
+        self.lbl_pos = tk.Label(self.root, text="Автопозиция: Поиск...")
+        self.lbl_pos.pack(anchor="w", padx=12)
         self.lbl_count = tk.Label(self.root, text="Отмечено: 0")
         self.lbl_count.pack(anchor="w", padx=12)
 
@@ -249,6 +258,8 @@ class ChestTrackerApp:
         tk.Button(btn_row, text="Открыть карту", command=lambda: webbrowser.open(HOYOLAB_MAP_URL)).pack(side="left", padx=4)
 
         self.var_auto_detect = tk.BooleanVar(value=self.config.auto_detect_chest)
+        self.var_auto_oculus = tk.BooleanVar(value=self.config.auto_detect_oculus)
+        self.var_auto_localize = tk.BooleanVar(value=self.config.auto_localize_position)
         self.var_auto_mark = tk.BooleanVar(value=self.config.auto_mark_in_browser)
         self.var_minimap = tk.BooleanVar(value=self.config.track_minimap)
         self.var_topmost = tk.BooleanVar(value=self.config.always_on_top)
@@ -270,6 +281,8 @@ class ChestTrackerApp:
 
     def _save_settings(self) -> None:
         self.config.auto_detect_chest = bool(self.var_auto_detect.get())
+        self.config.auto_detect_oculus = bool(self.var_auto_oculus.get())
+        self.config.auto_localize_position = bool(self.var_auto_localize.get())
         self.config.auto_mark_in_browser = bool(self.var_auto_mark.get())
         self.config.track_minimap = bool(self.var_minimap.get())
         self.config.always_on_top = bool(self.var_topmost.get())
@@ -288,7 +301,7 @@ class ChestTrackerApp:
         watching = bool(st.get("watching"))
         genshin = bool(st.get("genshin_detected"))
         browser = bool(st.get("browser_connected"))
-        ocr = bool(st.get("ocr_available"))
+        pos_locked = bool(st.get("position_locked"))
         total = int(st.get("total_marked", 0))
         fps = float(st.get("fps", 0.0))
 
@@ -314,16 +327,16 @@ class ChestTrackerApp:
                 text="Подключена" if browser else "Ожидание расширения",
                 text_color="#4CE08A" if browser else "#F5B041",
             )
-            self.lbl_ocr.configure(
-                text="Активно (RU + EN)" if ocr else "Нет rapidocr",
-                text_color="#4CE08A" if ocr else "#E74C3C",
+            self.lbl_pos.configure(
+                text="Найдена (авто)" if pos_locked else "Ожидание карты...",
+                text_color="#4CE08A" if pos_locked else "#F5B041",
             )
             self.lbl_count.configure(text=str(total))
         else:
             self.btn_toggle.configure(text="Остановить слежение (F9)" if watching else "Включить слежение (F9)")
             self.lbl_genshin.configure(text=f"Genshin: {'Найдено' if genshin else 'Экран'}")
             self.lbl_browser.configure(text=f"Карта HoYoLAB: {'Подключена' if browser else 'Ожидание'}")
-            self.lbl_ocr.configure(text=f"OCR: {'Активно' if ocr else 'Нет rapidocr'}")
+            self.lbl_pos.configure(text=f"Автопозиция: {'Найдена' if pos_locked else 'Поиск...'}")
             self.lbl_count.configure(text=f"Отмечено: {total}")
 
     def _poll_ui_queue(self) -> None:

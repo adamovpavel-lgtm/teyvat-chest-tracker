@@ -2,20 +2,20 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 import uuid
 
 from desktop.capture import ScreenCapturer, crop_normalized
 from desktop.chest_detector import ChestDetector
 from desktop.config import AppConfig
 from desktop.hotkeys import HotkeyManager
-from desktop.minimap_tracker import MinimapTracker
-from desktop.models import ChestEvent, ChestType, TrackerStatus
+from desktop.minimap_tracker import AutoLocalizer, MinimapTracker, decode_base64_image
+from desktop.models import ChestEvent, CollectibleType, TrackerStatus
 from desktop.ws_server import LocalWebSocketBridge
 
 
 class TrackerEngine:
-    """Coordinates screen watching, chest detection, minimap tracking, hotkeys, and WS bridge."""
+    """Coordinates screen watching, chest/oculus detection, auto-localization, hotkeys, and WS."""
 
     def __init__(
         self,
@@ -34,11 +34,20 @@ class TrackerEngine:
 
         self.detector = ChestDetector(
             cooldown_sec=config.chest_cooldown_sec,
+            oculus_cooldown_sec=config.oculus_cooldown_sec,
             confirm_timeout_sec=config.prompt_confirm_timeout_sec,
         )
         self.status.ocr_available = self.detector.ocr_available
 
         self.minimap_tracker = MinimapTracker(scale_factor=config.minimap_scale_factor)
+        self.localizer = AutoLocalizer(min_confidence=0.42)
+
+        # Latest HoYoLAB map viewport snapshot sent by the browser extension
+        self._map_lock = threading.Lock()
+        self._latest_map_bgr: Optional[Any] = None
+        self._latest_map_css_size: Optional[Tuple[int, int]] = None
+        self._last_localize_time: float = 0.0
+        self._last_snapshot_request: float = 0.0
 
         self.ws = LocalWebSocketBridge(
             host=config.ws_host,
@@ -74,7 +83,7 @@ class TrackerEngine:
 
         if self.hotkeys.start():
             self._log(
-                f"Горячие клавиши активны: [{self.config.hotkey_mark.upper()}] отметить, "
+                f"Горячие клавиши: [{self.config.hotkey_mark.upper()}] отметить, "
                 f"[{self.config.hotkey_toggle.upper()}] старт/пауза, "
                 f"[{self.config.hotkey_undo.upper()}] отмена"
             )
@@ -91,10 +100,13 @@ class TrackerEngine:
         self._watching = True
         self._stop_thread.clear()
         self.minimap_tracker.reset()
+        self._last_localize_time = 0.0
         self.status.watching = True
         self.status.message = "Слежение включено — смотрю экран..."
-        self._log("Слежение за экраном ВКЛЮЧЕНО.")
+        self._log("Слежение за экраном ВКЛЮЧЕНО (сундуки + окулы + автопозиция).")
         self.ws.broadcast({"type": "tracker_state", "watching": True})
+        if self.config.auto_localize_position:
+            self.ws.broadcast({"type": "request_map_snapshot"})
         self._worker = threading.Thread(target=self._watch_loop, name="screen-watcher", daemon=True)
         self._worker.start()
         self._emit_status()
@@ -121,10 +133,10 @@ class TrackerEngine:
             self.start_watching()
 
     def trigger_manual_mark(self) -> None:
-        """Manually mark the nearest chest (via hotkey or button)."""
+        """Manually mark the nearest chest or oculus (via hotkey or button)."""
         event = ChestEvent(
             event_id=uuid.uuid4().hex[:12],
-            chest_type=ChestType.UNKNOWN,
+            chest_type=CollectibleType.CHEST_UNKNOWN,
             source="hotkey",
             confidence=1.0,
             raw_text="Ручная отметка",
@@ -132,9 +144,15 @@ class TrackerEngine:
         self._dispatch_chest_event(event)
 
     def trigger_undo(self) -> None:
-        """Ask the browser extension to unmark the last marked chest."""
+        """Ask the browser extension to unmark the last marked pin."""
         self.ws.broadcast({"type": "undo_last"})
         self._log("Отправлена команда отмены последней отметки в браузер.")
+
+    def request_relocalize(self) -> None:
+        """Force immediate auto-localization against the HoYoLAB map."""
+        self._last_localize_time = 0.0
+        self.ws.broadcast({"type": "request_map_snapshot"})
+        self._log("Запрос автоопределения позиции по карте HoYoLAB...")
 
     def _handle_interact_f(self) -> None:
         if not self._watching or not self.config.auto_detect_chest:
@@ -149,8 +167,9 @@ class TrackerEngine:
         self.ws.broadcast(payload)
         self.status.last_chest = event.chest_type.display_ru
         src_label = "авто" if event.source == "auto" else "клавиша"
+        kind_label = "Окул" if event.chest_type.is_oculus else "Сундук"
         self._log(
-            f"Сундук обнаружен ({src_label}): {event.chest_type.display_ru}"
+            f"{kind_label} обнаружен ({src_label}): {event.chest_type.display_ru}"
             + (f" [{event.raw_text}]" if event.raw_text and event.source == "auto" else "")
         )
         self._emit_status()
@@ -160,28 +179,80 @@ class TrackerEngine:
         if count > 0:
             self._log(f"Браузер с картой HoYoLAB подключён (вкладок: {count}).")
             self.ws.broadcast({"type": "tracker_state", "watching": self._watching})
+            if self._watching and self.config.auto_localize_position:
+                self.ws.broadcast({"type": "request_map_snapshot"})
         else:
+            self.status.position_locked = False
             self._log("Соединение с картой HoYoLAB в браузере закрыто.")
         self._emit_status()
 
     def _handle_browser_message(self, data: Dict[str, Any]) -> None:
         msg_type = data.get("type")
         if msg_type == "chest_marked":
-            pin_title = data.get("title") or "Сундук"
+            pin_title = data.get("title") or "Метка"
             self.status.total_marked += 1
             self._log(f"Отмечено на карте HoYoLAB: {pin_title}")
             self._emit_status()
         elif msg_type == "chest_unmarked":
-            pin_title = data.get("title") or "Сундук"
+            pin_title = data.get("title") or "Метка"
             self.status.total_marked = max(0, self.status.total_marked - 1)
             self._log(f"Отметка снята на карте HoYoLAB: {pin_title}")
             self._emit_status()
         elif msg_type == "mark_failed":
-            reason = data.get("reason") or "рядом нет неотмеченных сундуков"
+            reason = data.get("reason") or "рядом нет неотмеченных меток"
             self._log(f"Не удалось отметить на карте: {reason}")
         elif msg_type == "anchor_set":
             self.minimap_tracker.reset()
+            self.status.position_locked = True
             self._log("Позиция игрока привязана на карте HoYoLAB.")
+            self._emit_status()
+        elif msg_type == "map_snapshot":
+            img_b64 = data.get("image")
+            vw = int(data.get("viewport_w") or 0)
+            vh = int(data.get("viewport_h") or 0)
+            decoded = decode_base64_image(img_b64) if isinstance(img_b64, str) else None
+            if decoded is not None:
+                with self._map_lock:
+                    self._latest_map_bgr = decoded
+                    self._latest_map_css_size = (vw, vh) if vw > 0 and vh > 0 else None
+                    # Trigger localization on next frame
+                    self._last_localize_time = 0.0
+
+    def _try_auto_localize(self, minimap_crop: Any, now: float) -> None:
+        if not self.config.auto_localize_position or not self.status.browser_connected:
+            return
+
+        # Periodically ask the browser for a fresh map viewport snapshot
+        if (now - self._last_snapshot_request) >= max(3.5, self.config.localize_interval_sec * 1.5):
+            self._last_snapshot_request = now
+            self.ws.broadcast({"type": "request_map_snapshot"})
+
+        if (now - self._last_localize_time) < self.config.localize_interval_sec:
+            return
+
+        with self._map_lock:
+            map_img = self._latest_map_bgr
+            css_size = self._latest_map_css_size
+
+        if map_img is None:
+            return
+
+        self._last_localize_time = now
+        loc = self.localizer.locate(
+            minimap_bgr=minimap_crop,
+            map_viewport_bgr=map_img,
+            viewport_css_size=css_size,
+            now=now,
+        )
+        if loc is not None:
+            was_locked = self.status.position_locked
+            self.status.position_locked = True
+            self.ws.broadcast(loc.to_payload())
+            if not was_locked:
+                self._log(
+                    f"Позиция на карте определена автоматически! (точность {int(loc.confidence * 100)}%)"
+                )
+                self._emit_status()
 
     def _watch_loop(self) -> None:
         capturer = ScreenCapturer(monitor_index=self.config.monitor_index)
@@ -201,17 +272,34 @@ class TrackerEngine:
                     self._emit_status()
 
                 if frame is not None:
-                    if self.config.auto_detect_chest and self.detector.ocr_available:
-                        prompt_crop = crop_normalized(frame, self.config.prompt_roi)
-                        event = self.detector.process_roi(prompt_crop, now=loop_start)
-                        if event is not None:
-                            self._dispatch_chest_event(event)
+                    if self.detector.ocr_available:
+                        if self.config.auto_detect_chest:
+                            prompt_crop = crop_normalized(frame, self.config.prompt_roi)
+                            event = self.detector.process_roi(prompt_crop, now=loop_start)
+                            if event is not None:
+                                self._dispatch_chest_event(event)
 
-                    if self.config.track_minimap:
+                        # Check left-side pickup toast for Oculi every 2nd frame to save CPU
+                        if self.config.auto_detect_oculus and (frame_counter % 2 == 0):
+                            pickup_crop = crop_normalized(frame, self.config.pickup_roi)
+                            oculus_event = self.detector.process_pickup_roi(pickup_crop, now=loop_start)
+                            if oculus_event is not None:
+                                self._dispatch_chest_event(oculus_event)
+
+                    if self.config.track_minimap or self.config.auto_localize_position:
                         minimap_crop = crop_normalized(frame, self.config.minimap_roi)
-                        delta = self.minimap_tracker.update(minimap_crop, now=loop_start)
-                        if delta is not None:
-                            self.ws.broadcast(delta.to_payload())
+
+                        if self.config.track_minimap:
+                            delta = self.minimap_tracker.update(minimap_crop, now=loop_start)
+                            if delta is not None:
+                                self.ws.broadcast(delta.to_payload())
+                                if delta.teleported and self.config.auto_localize_position:
+                                    # Re-request map snapshot immediately after teleport
+                                    self._last_localize_time = 0.0
+                                    self.ws.broadcast({"type": "request_map_snapshot"})
+
+                        if self.config.auto_localize_position:
+                            self._try_auto_localize(minimap_crop, now=loop_start)
 
                 frame_counter += 1
                 now = time.time()

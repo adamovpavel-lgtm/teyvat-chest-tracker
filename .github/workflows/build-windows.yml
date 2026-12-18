@@ -48,12 +48,16 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: "Teyvat Chest Tracker v1.0.0 (Windows)"
+          tag_name: v1.1.0
+          name: "Teyvat Chest Tracker v1.1.0 (Windows)"
           body: |
+            ### Новое в v1.1.0
+            - 🎯 **Автоопределение позиции** — программа сама находит вас на карте HoYoLAB по миникарте.
+            - ❄️ **Поддержка всех окулов** — Криокулы, Пирокулы, Гидрокулы, Дендрокулы, Электрокулы, Геокулы, Анемокулы, Багровые агаты, Светоносные кристаллы, Духовные карпы.
+
             ### Скачать и запустить (без установки Python)
             1. Скачай файл **`TeyvatChestTracker-Windows.zip`** ниже и распакуй в любую папку.
-            2. Загрузи папку `extension` в браузер (`chrome://extensions` → Режим разработчика → Загрузить распакованное).
+            2. Загрузи папку `extension` в браузер (`browser://extensions` для Яндекса или `chrome://extensions` для Chrome → Режим разработчика → Загрузить распакованное).
             3. Запусти **`TeyvatChestTracker.exe`** и нажми **«Включить слежение» (F9)**.
           files: TeyvatChestTracker-Windows.zip
           make_latest: true

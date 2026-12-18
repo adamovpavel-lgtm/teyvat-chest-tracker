@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Teyvat Chest Tracker — HoYoLAB Bridge",
-  "version": "1.0.0",
-  "description": "Автоматически отмечает сундуки на официальной интерактивной карте Тейвата HoYoLAB по сигналам из Windows-приложения Teyvat Chest Tracker.",
+  "version": "1.1.0",
+  "description": "Автоматически определяет позицию игрока, распознаёт сундуки и окулы в Genshin Impact и отмечает их на интерактивной карте HoYoLAB.",
   "permissions": [
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "https://act.hoyolab.com/*"
