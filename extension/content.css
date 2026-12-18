@@ -1,0 +1,140 @@
+/* Floating HUD on HoYoLAB Interactive Map */
+#tct-hud {
+  position: fixed;
+  right: 18px;
+  bottom: 22px;
+  z-index: 99999;
+  width: 270px;
+  background: rgba(18, 22, 34, 0.94);
+  border: 1px solid rgba(240, 210, 138, 0.45);
+  border-radius: 12px;
+  color: #e6ecf8;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  padding: 12px 14px;
+  user-select: none;
+}
+
+#tct-hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+#tct-hud-title {
+  font-weight: 700;
+  color: #f0d28a;
+  font-size: 14px;
+}
+
+#tct-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #e74c3c;
+  display: inline-block;
+  margin-right: 6px;
+}
+
+#tct-status-dot.connected {
+  background: #2ecc71;
+  box-shadow: 0 0 8px #2ecc71;
+}
+
+#tct-status-text {
+  font-size: 12px;
+  color: #a8b4d0;
+  margin-bottom: 10px;
+}
+
+.tct-btn-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.tct-btn {
+  flex: 1;
+  background: #27324f;
+  color: #eef3ff;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.tct-btn:hover {
+  background: #36456c;
+}
+
+.tct-btn.active {
+  background: #9c7a30;
+  border-color: #f0d28a;
+  color: #fff;
+}
+
+#tct-hint {
+  font-size: 11px;
+  color: #8894b2;
+  line-height: 1.35;
+}
+
+/* Player position dot overlay */
+#tct-player-marker {
+  position: fixed;
+  width: 22px;
+  height: 22px;
+  margin-left: -11px;
+  margin-top: -11px;
+  border-radius: 50%;
+  background: rgba(56, 189, 248, 0.92);
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.32), 0 0 14px rgba(56, 189, 248, 0.85);
+  z-index: 99990;
+  pointer-events: none;
+  display: none;
+  transition: left 0.12s linear, top 0.12s linear;
+}
+
+#tct-player-marker.anchored {
+  display: block;
+}
+
+#tct-player-marker.teleported {
+  background: rgba(245, 158, 11, 0.95);
+  box-shadow: 0 0 0 8px rgba(245, 158, 11, 0.35);
+}
+
+/* Toast Notification */
+#tct-toast {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100000;
+  background: rgba(18, 22, 34, 0.96);
+  border: 1px solid #f0d28a;
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+#tct-toast.show {
+  opacity: 1;
+}
+
+body.tct-anchor-mode,
+body.tct-anchor-mode * {
+  cursor: crosshair !important;
+}

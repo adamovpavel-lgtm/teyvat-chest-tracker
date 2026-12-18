@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Teyvat Chest Tracker</title>
+  <style>
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 14px;
+      background: #141824;
+      color: #e6ecf8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 6px;
+      color: #f0d28a;
+    }
+    p {
+      margin: 0 0 12px;
+      color: #9ba7c4;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      color: #b7c2dc;
+      margin-bottom: 4px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 9px;
+      margin-bottom: 10px;
+      border-radius: 7px;
+      border: 1px solid #2f3b5c;
+      background: #0d101a;
+      color: #fff;
+      font-size: 12px;
+    }
+    button {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 8px;
+      background: #2a9d66;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+    button:hover {
+      background: #238354;
+    }
+    .secondary {
+      background: #8c6d2e;
+    }
+    .secondary:hover {
+      background: #a88439;
+    }
+    #saved {
+      font-size: 12px;
+      color: #4ce08a;
+      text-align: center;
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Teyvat Chest Tracker</h1>
+  <p>Расширение связывает официальную карту HoYoLAB с Windows-программой.</p>
+
+  <label for="wsUrl">Адрес Windows-программы (WebSocket)</label>
+  <input id="wsUrl" type="text" value="ws://127.0.0.1:17420" />
+
+  <label for="radius">Радиус поиска ближайшего сундука (px)</label>
+  <input id="radius" type="number" min="60" max="600" value="240" />
+
+  <button id="saveBtn">Сохранить настройки</button>
+  <button id="openMapBtn" class="secondary">Открыть карту HoYoLAB</button>
+  <div id="saved"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
